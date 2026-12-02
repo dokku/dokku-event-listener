@@ -40,4 +40,10 @@ make build-docker-image build-in-docker
 ```shell
 # watch dokku containers
 dokku-event-listener
+
+# the same, using the explicit command
+dokku-event-listener watch
+
+# only log warnings and errors
+dokku-event-listener --quiet
 ```
