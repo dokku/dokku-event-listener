@@ -54,10 +54,12 @@ func (c *WatchCommand) Help() string {
 	return command.CommandHelp(c)
 }
 
-func (c *WatchCommand) Examples() map[string]string {
-	appName := os.Getenv("CLI_APP_NAME")
-	return map[string]string{
-		"Watch containers run": fmt.Sprintf("%s %s", appName, c.Name()),
+func (c *WatchCommand) Examples() []command.Example {
+	return []command.Example{
+		{
+			Description: "Watch containers run",
+			Command:     fmt.Sprintf("%s %s", c.AppName(), c.Name()),
+		},
 	}
 }
 
@@ -68,10 +70,6 @@ func (c *WatchCommand) Arguments() []command.Argument {
 
 func (c *WatchCommand) AutocompleteArgs() complete.Predictor {
 	return complete.PredictNothing
-}
-
-func (c *WatchCommand) ParsedArguments(args []string) (map[string]command.Argument, error) {
-	return command.ParseArguments(args, c.Arguments())
 }
 
 func (c *WatchCommand) FlagSet() *flag.FlagSet {
@@ -87,24 +85,23 @@ func (c *WatchCommand) AutocompleteFlags() complete.Flags {
 }
 
 func (c *WatchCommand) Run(args []string) int {
-	flags := c.FlagSet()
-	flags.Usage = func() { c.Ui.Output(c.Help()) }
-	if err := flags.Parse(args); err != nil {
-		c.Ui.Error(err.Error())
-		c.Ui.Error(command.CommandErrorText(c))
-		return 1
-	}
+	return command.Execute(c, args, func(arguments map[string]command.Argument) error {
+		return c.run()
+	})
+}
 
-	_, err := c.ParsedArguments(flags.Args())
-	if err != nil {
-		c.Ui.Error(err.Error())
-		c.Ui.Error(command.CommandErrorText(c))
-		return 1
-	}
-
+// run watches the docker event stream until the command is interrupted,
+// reconnecting with a backoff whenever the connection to docker fails
+func (c *WatchCommand) run() error {
 	zerolog.TimeFieldFormat = zerolog.TimeFormatUnix
+	if c.IsQuiet() {
+		zerolog.SetGlobalLevel(zerolog.WarnLevel)
+	}
 
-	ctx := context.Background()
+	ctx := c.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	sinceTimestamp := time.Now().Unix()
 
 	const (
@@ -118,6 +115,11 @@ func (c *WatchCommand) Run(args []string) int {
 		log.Info().Msg("connecting_to_docker")
 		start := time.Now()
 		err := reconnectAndWatch(ctx, &sinceTimestamp)
+		// stop cleanly when interrupted, so a service manager sees a
+		// successful exit
+		if ctx.Err() != nil {
+			return nil
+		}
 		if err != nil {
 			if time.Since(start) > 30*time.Second {
 				backoff = initialBackoff
@@ -126,14 +128,18 @@ func (c *WatchCommand) Run(args []string) int {
 				Err(err).
 				Dur("retry_in", backoff).
 				Msg("docker_disconnected")
-			time.Sleep(backoff)
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(backoff):
+			}
 			backoff *= time.Duration(backoffFactor)
 			if backoff > maxBackoff {
 				backoff = maxBackoff
 			}
 			continue
 		}
-		return 0
+		return nil
 	}
 }
 

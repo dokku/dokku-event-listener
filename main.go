@@ -2,8 +2,8 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"os"
+	"strings"
 
 	"dokku-event-listener/commands"
 
@@ -23,25 +23,34 @@ func main() {
 
 // Executes the specified subcommand
 func Run(args []string) int {
-	ctx := context.Background()
-	commandMeta := command.SetupRun(ctx, AppName, Version, args)
-	commandMeta.Ui = command.HumanZerologUiWithFields(commandMeta.Ui, make(map[string]interface{}, 0))
-	c := cli.NewCLI(AppName, Version)
-	c.Args = os.Args[1:]
-	c.Commands = command.Commands(ctx, commandMeta, Commands)
-	exitCode, err := c.Run()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error executing CLI: %s\n", err.Error())
-		return 1
+	return command.Main(context.Background(), AppName, Version, defaultArgs(args), Commands,
+		command.WithUi(func(u cli.Ui) cli.Ui {
+			return command.HumanZerologUiWithFields(u, make(map[string]interface{}, 0))
+		}),
+	)
+}
+
+// defaultArgs runs the watch command when no subcommand is given, so running
+// the binary without arguments or with only flags keeps watching containers
+func defaultArgs(args []string) []string {
+	for _, arg := range args {
+		if !strings.HasPrefix(arg, "-") {
+			return args
+		}
+
+		switch arg {
+		case "-h", "--help", "-v", "--version":
+			return args
+		}
 	}
 
-	return exitCode
+	return append([]string{"watch"}, args...)
 }
 
 // Returns a list of implemented commands
 func Commands(ctx context.Context, meta command.Meta) map[string]cli.CommandFactory {
 	return map[string]cli.CommandFactory{
-		"": func() (cli.Command, error) {
+		"watch": func() (cli.Command, error) {
 			return &commands.WatchCommand{Meta: meta}, nil
 		},
 		"version": func() (cli.Command, error) {
